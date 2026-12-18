@@ -79,8 +79,8 @@ jobs:
             -i ~/.ssh/id_ed25519 \
             -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes \
-            go-budgeting \
-            "$VPS_USER@$VPS_HOST:/var/www/go-budgeting/go-budgeting.new"
+            bin/go-budgeting \
+            "$VPS_USER@$VPS_HOST:/var/www/go-budgeting/bin/go-budgeting.new"
 
       # 7. Deploy with backup and rollback
       - name: Deploy application
