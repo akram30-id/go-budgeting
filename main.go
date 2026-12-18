@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"api-budgeting.smartcodex.cloud/config"
@@ -26,9 +27,9 @@ func main() {
 	})
 
 	app.Use(cors.New(cors.Config{
-		AllowOriginsFunc: AllowOriginCors,
-		AllowMethods:     "GET,POST,PUT,DELETE,OPTIONS",
-		AllowHeaders:     "Authorization,Content-Type,X-API-KEY",
+		AllowOrigins: strings.Join(config.AllowedOriginDNS(), ","),
+		AllowMethods: "GET,POST,PUT,DELETE,OPTIONS",
+		AllowHeaders: "Authorization,Content-Type,X-API-KEY",
 	}))
 
 	// connect DB
