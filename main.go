@@ -149,16 +149,3 @@ func main() {
 
 	app.Listen(":" + os.Getenv("APP_PORT"))
 }
-
-func AllowOriginCors(origin string) bool {
-	allowed := config.AllowedOriginDNS()
-	for _, o := range allowed {
-		if o == origin {
-			log.Printf("[CORS] Origin allowed: %s", origin)
-			return true
-		}
-	}
-
-	log.Printf("[CORS] Origin rejected: %s", origin)
-	return false
-}
