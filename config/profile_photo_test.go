@@ -2,6 +2,7 @@ package config
 
 import "testing"
 
+func TestProfilePhotoURL(t *testing.T) {
 	for _, test := range []struct {
 		name string
 		host string
