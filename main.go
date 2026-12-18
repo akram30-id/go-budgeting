@@ -26,6 +26,7 @@ func main() {
 		BodyLimit: 10*1024*1024 + 64*1024,
 	})
 
+	// change #2026-12-18
 	app.Use(cors.New(cors.Config{
 		AllowOrigins: strings.Join(config.AllowedOriginDNS(), ","),
 		AllowMethods: "GET,POST,PUT,DELETE,OPTIONS",
