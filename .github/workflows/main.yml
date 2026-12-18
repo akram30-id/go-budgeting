@@ -1,45 +1,169 @@
-name: Deploy Go App to VPS
+
+name: Deploy Go Budgeting to VPS
 
 on:
   push:
     branches:
       - master
 
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: go-budgeting-production
+  cancel-in-progress: false
+
 jobs:
   deploy:
+    name: Build and Deploy
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
+      # 1. Checkout source code
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Go
+      # 2. Setup Go based on go.mod
+      - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22"
+          go-version-file: go.mod
+          cache: true
 
-      - name: Build binary
+      # 3. Run tests
+      - name: Run tests
+        run: go test ./...
+
+      # 4. Build Linux AMD64 binary
+      - name: Build application
         run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o app
+          CGO_ENABLED=0 \
+          GOOS=linux \
+          GOARCH=amd64 \
+          go build \
+            -trimpath \
+            -ldflags="-s -w" \
+            -o go-budgeting .
 
+      # 5. Configure SSH
+      - name: Configure SSH
+        env:
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          VPS_SSH_KEY: ${{ secrets.VPS_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+          eval "$(ssh-agent -s)"
+          echo "$VPS_SSH_KEY" | tr -d '\r' | ssh-add -
+
+      # 6. Upload binary
       - name: Upload binary to VPS
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_KEY }}
-          port: ${{ secrets.VPS_PORT }}
-          source: "app"
-          target: "/home/ubuntu/budgeting"
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          scp \
+            -o StrictHostKeyChecking=yes \
+            go-budgeting \
+            "$VPS_USER@$VPS_HOST:/var/www/go-budgeting/go-budgeting.new"
 
-      - name: Restart service
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_KEY }}
-          port: ${{ secrets.VPS_PORT }}
-          script: |
-            chmod +x /home/ubuntu/budgeting/app
-            sudo systemctl daemon-reload
-            sudo systemctl restart budgeting
+      # 7. Deploy with backup and rollback
+      - name: Deploy application
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          ssh \
+            -o StrictHostKeyChecking=yes \
+            "$VPS_USER@$VPS_HOST" \
+            'bash -s' <<'REMOTE'
+
+          set -Eeuo pipefail
+
+          APP_DIR="/var/www/go-budgeting"
+          NEW_BINARY="$APP_DIR/go-budgeting.new"
+          CURRENT_BINARY="$APP_DIR/bin/go-budgeting"
+          BACKUP_BINARY="$APP_DIR/bin/go-budgeting.previous"
+
+          cd "$APP_DIR"
+
+          # Ensure uploaded binary exists
+          if [ ! -f "$NEW_BINARY" ]; then
+            echo "ERROR: New binary not found"
+            exit 1
+          fi
+
+          chmod 755 "$NEW_BINARY"
+
+          # Backup current binary
+          if [ -f "$CURRENT_BINARY" ]; then
+            cp -p "$CURRENT_BINARY" "$BACKUP_BINARY"
+            echo "Previous binary backed up"
+          else
+            echo "ERROR: Current binary does not exist"
+            exit 1
+          fi
+
+          # Atomic binary replacement
+          mv -f "$NEW_BINARY" "$CURRENT_BINARY"
+
+          echo "Binary replaced successfully"
+
+          # Restart systemd service
+          if ! sudo -n /usr/bin/systemctl restart go-budgeting; then
+            echo "ERROR: Service restart failed"
+            ROLLBACK=1
+          else
+            ROLLBACK=0
+          fi
+
+          # Health check: root route intentionally returns HTTP 404
+          # because the application has no root route.
+          if [ "$ROLLBACK" -eq 0 ]; then
+            echo "Checking application health..."
+
+            for i in $(seq 1 30); do
+              if systemctl is-active --quiet go-budgeting; then
+                HTTP_CODE=$(curl \
+                  -sS \
+                  -o /dev/null \
+                  -w '%{http_code}' \
+                  --max-time 3 \
+                  http://127.0.0.1:3221/ || true)
+
+                if [ "$HTTP_CODE" = "404" ]; then
+                  echo "Health check passed"
+                  echo "Deployment successful"
+                  exit 0
+                fi
+              fi
+
+              echo "Waiting for application... ($i/30)"
+              sleep 3
+            done
+
+            echo "ERROR: Health check failed"
+            ROLLBACK=1
+          fi
+
+          # Rollback if deployment failed
+          if [ "$ROLLBACK" -eq 1 ]; then
+            echo "Rolling back previous binary..."
+
+            cp -p "$BACKUP_BINARY" "$CURRENT_BINARY.rollback"
+            mv -f "$CURRENT_BINARY.rollback" "$CURRENT_BINARY"
+
+            sudo -n /usr/bin/systemctl restart go-budgeting
+
+            echo "Rollback completed"
+            exit 1
+          fi
+
+          REMOTE
